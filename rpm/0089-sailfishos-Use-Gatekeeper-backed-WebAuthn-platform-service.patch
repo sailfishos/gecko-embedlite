@@ -1,0 +1,160 @@
+Subject: [PATCH] Use a Gatekeeper-backed WebAuthn platform service on Qt
+
+Route native requests through the Gatekeeper-authenticated KeyMint service.
+Advertise only implemented capabilities and reject conditional requests.
+
+diff --git a/dom/webauthn/PublicKeyCredential.cpp b/dom/webauthn/PublicKeyCredential.cpp
+index a5c4ebb51701..38879bb11a2c 100644
+--- a/dom/webauthn/PublicKeyCredential.cpp
++++ b/dom/webauthn/PublicKeyCredential.cpp
+@@ -150,7 +150,7 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"conditionalGet"_ns;
+-#if defined(MOZ_WIDGET_ANDROID)
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_QT)
+   entry->mValue = false;
+ #else
+   entry->mValue = StaticPrefs::security_webauthn_enable_conditional_mediation();
+@@ -158,7 +158,11 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:appid"_ns;
++#ifdef MOZ_WIDGET_QT
++  entry->mValue = false;
++#else
+   entry->mValue = true;
++#endif
+ 
+   // Bug 1570429: support the appidExclude extension.
+   // entry = capabilities.Entries().AppendElement();
+@@ -176,7 +180,7 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:credentialProtectionPolicy"_ns;
+-#if defined(XP_MACOSX) || defined(MOZ_WIDGET_ANDROID)
++#if defined(XP_MACOSX) || defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_QT)
+   entry->mValue = false;
+ #else
+   entry->mValue = true;
+@@ -184,7 +188,7 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:enforceCredentialProtectionPolicy"_ns;
+-#if defined(XP_MACOSX) || defined(MOZ_WIDGET_ANDROID)
++#if defined(XP_MACOSX) || defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_QT)
+   entry->mValue = false;
+ #else
+   entry->mValue = true;
+@@ -197,7 +201,11 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:hmacCreateSecret"_ns;
++#ifdef MOZ_WIDGET_QT
++  entry->mValue = false;
++#else
+   entry->mValue = true;
++#endif
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:largeBlob"_ns;
+@@ -209,11 +217,19 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:minPinLength"_ns;
++#ifdef MOZ_WIDGET_QT
++  entry->mValue = false;
++#else
+   entry->mValue = true;
++#endif
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"extension:prf"_ns;
++#ifdef MOZ_WIDGET_QT
++  entry->mValue = false;
++#else
+   entry->mValue = true;
++#endif
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"hybridTransport"_ns;
+@@ -249,7 +265,7 @@ already_AddRefed<Promise> PublicKeyCredential::GetClientCapabilities(
+ 
+   entry = capabilities.Entries().AppendElement();
+   entry->mKey = u"userVerifyingPlatformAuthenticator"_ns;
+-#if defined(XP_MACOSX) || defined(XP_WIN) || defined(MOZ_WIDGET_ANDROID)
++#if defined(XP_MACOSX) || defined(XP_WIN) || defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_QT)
+   entry->mValue = true;
+ #else
+   entry->mValue = false;
+@@ -267,7 +283,7 @@ already_AddRefed<Promise> PublicKeyCredential::IsConditionalMediationAvailable(
+   if (aError.Failed()) {
+     return nullptr;
+   }
+-#if defined(MOZ_WIDGET_ANDROID)
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_QT)
+   promise->MaybeResolve(false);
+ #else
+   promise->MaybeResolve(
+diff --git a/dom/webauthn/WebAuthnService.cpp b/dom/webauthn/WebAuthnService.cpp
+index fc4176892df9..be32d855f198 100644
+--- a/dom/webauthn/WebAuthnService.cpp
++++ b/dom/webauthn/WebAuthnService.cpp
+@@ -170,6 +170,13 @@ WebAuthnService::GetAssertion(uint64_t aTransactionId,
+   bool conditionallyMediated;
+   (void)aArgs->GetConditionallyMediated(&conditionallyMediated);
+ 
++#ifdef MOZ_WIDGET_QT
++  if (conditionallyMediated) {
++    aPromise->Reject(NS_ERROR_DOM_NOT_SUPPORTED_ERR);
++    return NS_OK;
++  }
++#endif
++
+   if (conditionallyMediated) {
+     // Conditional gets coexist with transactions from other browsing
+     // contexts. We hold them here until they are promoted to a modal flow via
+diff --git a/dom/webauthn/WebAuthnService.h b/dom/webauthn/WebAuthnService.h
+index 7f79a43da411..42a29683788c 100644
+--- a/dom/webauthn/WebAuthnService.h
++++ b/dom/webauthn/WebAuthnService.h
+@@ -11,6 +11,10 @@
+ #include "mozilla/dom/WebAuthnPromiseHolder.h"
+ #include "nsIWebAuthnService.h"
+ 
++#ifdef MOZ_WIDGET_QT
++#  include "SailfishWebAuthnService.h"
++#endif
++
+ #ifdef MOZ_WIDGET_ANDROID
+ #  include "AndroidWebAuthnService.h"
+ #endif
+@@ -40,6 +44,8 @@ class WebAuthnService final : public nsIWebAuthnService {
+     } else {
+       mPlatformService = mAuthrsService;
+     }
++#elif defined(MOZ_WIDGET_QT)
++    mPlatformService = NewSailfishWebAuthnService();
+ #elif defined(MOZ_WIDGET_ANDROID)
+     mPlatformService = new AndroidWebAuthnService();
+ #elif defined(XP_MACOSX)
+diff --git a/dom/webauthn/moz.build b/dom/webauthn/moz.build
+index d83540224fb8..6de4b9eb19f6 100644
+--- a/dom/webauthn/moz.build
++++ b/dom/webauthn/moz.build
+@@ -102,3 +102,8 @@ BROWSER_CHROME_MANIFESTS += [
+ TEST_DIRS += [
+     "tests/gtest",
+ ]
++
++if CONFIG["MOZ_WIDGET_TOOLKIT"] == "qt":
++    SOURCES += ["qt/SailfishWebAuthnService.cpp"]
++    LOCAL_INCLUDES += ["/dom/webauthn/qt"]
++    CXXFLAGS += CONFIG["MOZ_QT_CFLAGS"]
+diff --git a/dom/webauthn/qt b/dom/webauthn/qt
+new file mode 120000
+--- /dev/null
++++ b/dom/webauthn/qt
+@@ -0,0 +1 @@
++../../../gecko-qt/dom/webauthn
+\ No newline at end of file

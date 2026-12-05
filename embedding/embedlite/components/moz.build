@@ -35,6 +35,7 @@ XPCOM_MANIFESTS += [
 
 EXTRA_JS_MODULES += [
     'EmbedLitePromptCollection.sys.mjs',
+    'SailfishWebAuthnPrompt.sys.mjs',
 ]
 
 FINAL_LIBRARY = 'xul'

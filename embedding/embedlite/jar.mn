@@ -13,3 +13,6 @@ embedlitechrome.jar:
   content/frame-child.sys.mjs (content/frame-child.sys.mjs)
   content/frame-geometry.sys.mjs (content/frame-geometry.sys.mjs)
   content/find-parent.sys.mjs (content/find-parent.sys.mjs)
+
+% locale embedlitechrome en-US %locale/en-US/
+  locale/en-US/webauthn.properties (chrome/en-US/locale/en-US/browser/webauthn.properties)

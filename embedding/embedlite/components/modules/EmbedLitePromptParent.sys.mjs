@@ -11,6 +11,9 @@ let nextPromptId = 0;
 export class PromptParent extends JSWindowActorParent {
   didDestroy() {
     this._destroyed = true;
+    for (let prompt of this._queuedPrompts || []) {
+      prompt.abort();
+    }
     for (let prompt of this._pendingPrompts || []) {
       prompt.abort();
     }
@@ -28,7 +31,7 @@ export class PromptParent extends JSWindowActorParent {
     return this.openPrompt(message.data);
   }
 
-  openPrompt(args) {
+  openPrompt(args, signal = null) {
     let topic;
     let responseTopic;
     switch (args.promptType) {
@@ -106,33 +109,63 @@ export class PromptParent extends JSWindowActorParent {
       });
     }
 
-    let previousPrompt = promptQueues.get(winId) || Promise.resolve();
-    let result = previousPrompt
-      .catch(() => undefined)
-      .then(() => {
-        if (this._destroyed) {
-          return { ...args, promptAborted: true };
-        }
-        return this.sendPrompt(
-          embedService,
-          winId,
-          topic,
-          responseTopic,
-          args,
-          payload
-        );
+    const previousPrompt = promptQueues.get(winId) || Promise.resolve();
+    let resolveResult;
+    const result = new Promise(resolve => { resolveResult = resolve; });
+    let settled = false;
+    let started = false;
+    let aborted = !!signal?.aborted;
+    const settle = value => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      this._queuedPrompts.delete(queuedPrompt);
+      resolveResult(value);
+    };
+    const onAbort = () => {
+      aborted = true;
+      if (!started) {
+        settle({ ...args, promptAborted: true });
+      }
+    };
+    const queuedPrompt = { abort: onAbort };
+    this._queuedPrompts ||= new Set();
+    this._queuedPrompts.add(queuedPrompt);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (aborted) {
+      onAbort();
+    }
+
+    // A cancelled caller resolves immediately, but its queue position must
+    // still wait for the preceding prompt before any following prompt opens.
+    const operationDone = previousPrompt.catch(() => undefined).then(async () => {
+      if (aborted || this._destroyed) {
+        settle({ ...args, promptAborted: true });
+        return;
+      }
+      started = true;
+      this._queuedPrompts.delete(queuedPrompt);
+      try {
+        settle(await this.sendPrompt(
+          embedService, winId, topic, responseTopic, args, payload, signal
+        ));
+      } catch (error) {
+        settle({ ...args, promptAborted: true });
+      }
     });
-    promptQueues.set(winId, result);
+    promptQueues.set(winId, operationDone);
     let removeFromQueue = () => {
-      if (promptQueues.get(winId) === result) {
+      if (promptQueues.get(winId) === operationDone) {
         promptQueues.delete(winId);
       }
     };
-    void result.then(removeFromQueue, removeFromQueue);
+    void operationDone.then(removeFromQueue, removeFromQueue);
     return result;
   }
 
-  sendPrompt(embedService, winId, topic, responseTopic, args, payload) {
+  sendPrompt(embedService, winId, topic, responseTopic, args, payload, signal = null) {
     return new Promise(resolve => {
       let finished = false;
       let pendingPrompt;
@@ -147,6 +180,7 @@ export class PromptParent extends JSWindowActorParent {
           console.warn("Unable to remove EmbedLite prompt listener", error);
         }
         this._pendingPrompts?.delete(pendingPrompt);
+        signal?.removeEventListener("abort", pendingPrompt.abort);
         if (promptAborted) {
           try {
             embedService.sendAsyncMessage(winId, "embed:promptabort",
@@ -229,6 +263,12 @@ export class PromptParent extends JSWindowActorParent {
       pendingPrompt = { abort: () => finish(true) };
       this._pendingPrompts ||= new Set();
       this._pendingPrompts.add(pendingPrompt);
+      signal?.addEventListener("abort", pendingPrompt.abort, { once: true });
+
+      if (signal?.aborted) {
+        pendingPrompt.abort();
+        return;
+      }
 
       try {
         embedService.addMessageListener(responseTopic, listener);
