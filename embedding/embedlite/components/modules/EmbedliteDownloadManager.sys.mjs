@@ -67,34 +67,18 @@ let DownloadView = {
     }
 
     download["prevState"] = {
-      progress: download.progress,
+      progress: 0,
+      currentBytes: 0,
+      totalBytes: download.totalBytes,
+      lastProgressTime: null,
       succeeded: download.succeeded,
       error: download.error,
       canceled: download.canceled,
       stopped: download.stopped
     };
 
-    Services.obs.notifyObservers(null, "embed:download",
-                                 JSON.stringify({
-                                     msg: "dl-start",
-                                     id: this.counter,
-                                     saveAsPdf: download.saveAsPdf || false,
-                                     displayName: download.target.path.split('/').slice(-1)[0],
-                                     sourceUrl: download.source.url,
-                                     targetPath: download.target.path,
-                                     mimeType: download.contentType,
-                                     size: download.totalBytes
-                                 }));
-
-    if (download.progress) {
-      Services.obs.notifyObservers(null, "embed:download",
-                                   JSON.stringify({
-                                       msg: "dl-progress",
-                                       id: download.id,
-                                       saveAsPdf: download.saveAsPdf || false,
-                                       percent: download.progress
-                                   }));
-    }
+    this.notifyStart(download);
+    this.notifyProgress(download);
 
     if (download.succeeded) {
       Services.obs.notifyObservers(null, "embed:download",
@@ -126,17 +110,56 @@ let DownloadView = {
     }
   },
 
-  onDownloadChanged: function(download) {
-    if (download.prevState.progress !== download.progress) {
-      Services.obs.notifyObservers(null, "embed:download",
-                                   JSON.stringify({
-                                       msg: "dl-progress",
-                                       id: download.id,
-                                       saveAsPdf: download.saveAsPdf || false,
-                                       percent: download.progress
-                                   }));
+  notifyStart: function(download) {
+    Services.obs.notifyObservers(null, "embed:download",
+                                 JSON.stringify({
+                                     msg: "dl-start",
+                                     id: download.id,
+                                     saveAsPdf: download.saveAsPdf || false,
+                                     displayName: download.target.path.split('/').slice(-1)[0],
+                                     sourceUrl: download.source.url,
+                                     targetPath: download.target.path,
+                                     mimeType: download.contentType,
+                                     size: download.totalBytes
+                                 }));
+  },
+
+  notifyProgress: function(download) {
+    const state = download.prevState;
+    const { progress, currentBytes, totalBytes } = download;
+    if (progress === state.progress && currentBytes === state.currentBytes &&
+        totalBytes === state.totalBytes) {
+      return;
     }
-    download.prevState.progress = download.progress;
+
+    // Byte counts can change without a new percentage. Limit updates per
+    // download, but always deliver the final percentage before dl-done.
+    const now = ChromeUtils.now();
+    if (!download.succeeded && state.lastProgressTime !== null &&
+        now - state.lastProgressTime < 1000) {
+      return;
+    }
+
+    state.lastProgressTime = now;
+    state.progress = progress;
+    state.currentBytes = currentBytes;
+    state.totalBytes = totalBytes;
+    Services.obs.notifyObservers(null, "embed:download", JSON.stringify({
+      msg: "dl-progress",
+      id: download.id,
+      saveAsPdf: download.saveAsPdf || false,
+      percent: progress,
+      currentBytes,
+      totalBytes
+    }));
+  },
+
+  onDownloadChanged: function(download) {
+    if (download.prevState.stopped && !download.stopped) {
+      download.prevState.lastProgressTime = null;
+      this.notifyStart(download);
+    }
+    this.notifyProgress(download);
 
     if (!download.prevState.succeeded && download.succeeded) {
       Services.obs.notifyObservers(null, "embed:download",
@@ -170,19 +193,6 @@ let DownloadView = {
     }
     download.prevState.canceled = download.canceled;
 
-    if (download.prevState.stopped && !download.stopped) {
-      Services.obs.notifyObservers(null, "embed:download",
-                                   JSON.stringify({
-                                     msg: "dl-start",
-                                     id: download.id,
-                                     saveAsPdf: download.saveAsPdf || false,
-                                     displayName: download.target.path.split('/').slice(-1)[0],
-                                     sourceUrl: download.source.url,
-                                     targetPath: download.target.path,
-                                     mimeType: download.contentType,
-                                     size: download.totalBytes
-                                   }));
-    }
     download.prevState.stopped = download.stopped;
   }
 };
