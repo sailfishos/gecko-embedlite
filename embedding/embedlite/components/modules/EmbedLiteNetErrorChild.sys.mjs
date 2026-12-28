@@ -6,7 +6,7 @@ const STYLESHEET = "chrome://browser/skin/embedliteAboutNetError.css";
 
 export class EmbedLiteNetErrorChild extends JSWindowActorChild {
   handleEvent(event) {
-    let document = event.originalTarget;
+    let document = event.originalTarget.ownerDocument;
     if (document.defaultView !== this.contentWindow || !document.head) {
       return;
     }

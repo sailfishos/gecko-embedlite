@@ -86,7 +86,7 @@ try {
       esModuleURI:
         "resource://embedlite-components/EmbedLiteNetErrorChild.sys.mjs",
       events: {
-        DOMContentLoaded: {},
+        DOMHeadElementParsed: {},
       },
     },
     matches: ["about:certerror?*", "about:neterror?*"],
