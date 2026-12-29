@@ -81,6 +81,7 @@ EmbedPrefService.prototype = {
         Services.obs.addObserver(this, "embedui:allprefs", true);
         Services.obs.addObserver(this, "embedui:setprefs", true);
         Services.obs.addObserver(this, "embedui:clearprefs", true);
+        Services.obs.addObserver(this, "embed:setDefaultPixelRatio", true);
         Services.obs.addObserver(this, "embed:addPrefChangedObserver", true);
         Services.obs.addObserver(this, "embed:removePrefChangedObserver", true);
         break;
@@ -124,6 +125,16 @@ EmbedPrefService.prototype = {
           Services.prefs.clearUserPref(pref);
         }
         this._savePrefs();
+        break;
+      }
+      case "embed:setDefaultPixelRatio": {
+        const name = "layout.css.devPixelsPerPx";
+        Services.prefs.getDefaultBranch("").setStringPref(name, aData);
+        // A user value suppresses the default change notification. Report the
+        // effective ratio even if QtMozEmbed started observing after startup.
+        if (Services.prefs.prefHasUserValue(name)) {
+          Services.obs.notifyObservers(null, "embed:nsPrefChanged", JSON.stringify(this._getPref(name)));
+        }
         break;
       }
       case "embed:addPrefChangedObserver": {
